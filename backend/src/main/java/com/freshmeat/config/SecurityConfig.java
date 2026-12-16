@@ -48,11 +48,13 @@ public class SecurityConfig {
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/register", "/api/auth/login", "/api/auth/forgot-password",
-                                "/api/auth/reset-password", "/api/auth/admin/setup", "/api/auth/admin/setup/required").permitAll()
+                        .requestMatchers("/api/auth/login", "/api/auth/admin/login",
+                                "/api/auth/logout", "/api/auth/customer/**", "/api/auth/forgot-password",
+                                "/api/auth/reset-password").permitAll()
                         .requestMatchers("/api/products/**").permitAll()
                         .requestMatchers("/api/categories/**").permitAll()
                         .requestMatchers("/api/offers/public**").permitAll()
+                        .requestMatchers("/api/location/reverse-geocode").permitAll()
                         .requestMatchers("/api/files/**").permitAll()
                         .requestMatchers("/uploads/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/reviews").permitAll()
@@ -72,7 +74,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/delivery/**").hasRole("DELIVERY_BOY")
                         // Customer + admin surface. A delivery boy is intentionally
                         // excluded from all of it.
-                        .requestMatchers("/api/cart/**", "/api/orders/**", "/api/addresses/**")
+                        .requestMatchers("/api/cart/**", "/api/orders/**", "/api/addresses/**", "/api/payments/**", "/api/favourites/**")
                         .hasAnyRole("CUSTOMER", "ADMIN")
                         .requestMatchers("/api/profile/**").hasAnyRole("CUSTOMER", "ADMIN")
                         .requestMatchers("/api/reviews/**").hasAnyRole("CUSTOMER", "ADMIN")

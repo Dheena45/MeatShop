@@ -27,7 +27,9 @@ public class OrderDTO {
     private String deliveryState;
     private String deliveryPincode;
     private String notes;
+    private String cancellationReason;
     private String paymentMethod;
+    private String paymentChannel;
     private String paymentStatus;
     private BigDecimal paidAmount;
     private LocalDateTime paidAt;

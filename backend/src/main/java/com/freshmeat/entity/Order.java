@@ -85,6 +85,11 @@ public class Order {
 
     private String notes;
 
+    private String cancellationReason;
+
+    @Indexed(name = "idx_orders_idempotency")
+    private String idempotencyKey;
+
     /** Embedded line items — same document as the order, no cascade needed. */
     private List<OrderItem> items = new ArrayList<>();
 

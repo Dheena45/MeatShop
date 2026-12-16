@@ -35,7 +35,7 @@ export default function QuickViewModal() {
   async function add() {
     if (!isLoggedIn) {
       hideModal('quickViewModal');
-      navigate('/login?redirect=' + encodeURIComponent('/shop'));
+      navigate('/auth?redirect=' + encodeURIComponent('/shop'));
       return;
     }
     try {

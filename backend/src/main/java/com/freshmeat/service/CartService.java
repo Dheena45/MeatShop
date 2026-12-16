@@ -6,6 +6,7 @@ import com.freshmeat.dto.CartItemDTO;
 import com.freshmeat.dto.UpdateCartItemRequest;
 import com.freshmeat.entity.Cart;
 import com.freshmeat.entity.CartItem;
+import com.freshmeat.entity.Offer;
 import com.freshmeat.entity.Product;
 import com.freshmeat.entity.User;
 import com.freshmeat.enums.CuttingOption;
@@ -14,11 +15,14 @@ import com.freshmeat.exception.ResourceNotFoundException;
 import com.freshmeat.exception.StockException;
 import com.freshmeat.repository.CartItemRepository;
 import com.freshmeat.repository.CartRepository;
+import com.freshmeat.repository.OfferRepository;
 import com.freshmeat.repository.ProductRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -40,6 +44,9 @@ public class CartService {
     @Autowired
     private ProductService productService;
 
+    @Autowired
+    private OfferRepository offerRepository;
+
     private static final BigDecimal DELIVERY_CHARGE = new BigDecimal("40");
     private static final BigDecimal FREE_DELIVERY_THRESHOLD = new BigDecimal("499");
 
@@ -55,31 +62,100 @@ public class CartService {
         User user = authService.getCurrentUser();
         Cart cart = getOrCreateCart(user);
 
-        List<CartItemDTO> items = cartItemRepository.findByCartIdOrderByCreatedAtAsc(cart.getId())
-                .stream().map(this::toDTO).collect(Collectors.toList());
+        List<CartItem> entities = cartItemRepository.findByCartIdOrderByCreatedAtAsc(cart.getId());
+        List<CartItemDTO> items = entities.stream().map(this::toDTO).collect(Collectors.toList());
 
         CartDTO dto = new CartDTO();
         dto.setCartId(cart.getId());
         dto.setItems(items);
         dto.setTotalItems(items.stream().mapToInt(CartItemDTO::getQuantity).sum());
+        dto.setFreeDeliveryThreshold(FREE_DELIVERY_THRESHOLD);
 
         BigDecimal originalSubtotal = items.stream()
                 .map(i -> i.getUnitPrice().multiply(BigDecimal.valueOf(i.getQuantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal discount = items.stream()
+        BigDecimal productDiscount = items.stream()
                 .map(i -> i.getUnitPrice().subtract(i.getEffectiveUnitPrice())
                         .multiply(BigDecimal.valueOf(i.getQuantity())))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-        BigDecimal discountedSubtotal = originalSubtotal.subtract(discount);
-        BigDecimal deliveryCharge = deliveryChargeFor(discountedSubtotal);
-        BigDecimal grandTotal = originalSubtotal.subtract(discount).add(deliveryCharge);
+        BigDecimal discountedSubtotal = originalSubtotal.subtract(productDiscount);
+        BigDecimal couponDiscount = BigDecimal.ZERO;
+        String activeCouponCode = null;
+
+        if (cart.getAppliedCouponCode() != null && !cart.getAppliedCouponCode().isBlank() && !entities.isEmpty()) {
+            Offer offer = findValidOfferByCode(cart.getAppliedCouponCode());
+            if (offer != null) {
+                BigDecimal eligible = calculateEligibleSubtotal(entities, offer);
+                if (eligible.compareTo(BigDecimal.ZERO) > 0 && offer.getDiscountPercent() != null) {
+                    couponDiscount = eligible.multiply(offer.getDiscountPercent())
+                            .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                    if (couponDiscount.compareTo(discountedSubtotal) > 0) {
+                        couponDiscount = discountedSubtotal;
+                    }
+                    activeCouponCode = offer.getCode();
+                }
+            }
+            if (activeCouponCode == null) {
+                cart.setAppliedCouponCode(null);
+                cartRepository.save(cart);
+            }
+        } else if (entities.isEmpty() && cart.getAppliedCouponCode() != null) {
+            cart.setAppliedCouponCode(null);
+            cartRepository.save(cart);
+        }
+
+        BigDecimal afterCoupon = discountedSubtotal.subtract(couponDiscount);
+        if (afterCoupon.compareTo(BigDecimal.ZERO) < 0) {
+            afterCoupon = BigDecimal.ZERO;
+        }
+        BigDecimal deliveryCharge = entities.isEmpty() ? BigDecimal.ZERO : deliveryChargeFor(afterCoupon);
+        boolean qualifiesFreeDelivery = !entities.isEmpty() && deliveryCharge.compareTo(BigDecimal.ZERO) == 0;
+        BigDecimal grandTotal = afterCoupon.add(deliveryCharge);
+        BigDecimal deliverySavings = qualifiesFreeDelivery ? DELIVERY_CHARGE : BigDecimal.ZERO;
+        BigDecimal totalSavings = productDiscount.add(couponDiscount).add(deliverySavings);
 
         dto.setSubtotal(originalSubtotal);
-        dto.setDiscount(discount);
+        dto.setDiscount(productDiscount);
+        dto.setCouponCode(activeCouponCode);
+        dto.setCouponDiscount(couponDiscount);
         dto.setDeliveryCharge(deliveryCharge);
+        dto.setQualifiesFreeDelivery(qualifiesFreeDelivery);
+        dto.setTotalSavings(totalSavings);
         dto.setGrandTotal(grandTotal);
         return dto;
+    }
+
+    public CartDTO applyCoupon(String code) {
+        User user = authService.getCurrentUser();
+        Cart cart = getOrCreateCart(user);
+        List<CartItem> entities = cartItemRepository.findByCartIdOrderByCreatedAtAsc(cart.getId());
+        if (entities.isEmpty()) {
+            throw new BadRequestException("Add items to your cart before applying a coupon.");
+        }
+        if (code == null || code.isBlank()) {
+            throw new BadRequestException("Please enter a coupon code.");
+        }
+        String normalized = code.trim();
+        Offer offer = findValidOfferByCode(normalized);
+        if (offer == null) {
+            throw new BadRequestException("Invalid or expired coupon code.");
+        }
+        BigDecimal eligible = calculateEligibleSubtotal(entities, offer);
+        if (eligible.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BadRequestException("This coupon is not applicable to the items in your cart.");
+        }
+        cart.setAppliedCouponCode(offer.getCode());
+        cartRepository.save(cart);
+        return getCart();
+    }
+
+    public CartDTO removeCoupon() {
+        User user = authService.getCurrentUser();
+        Cart cart = getOrCreateCart(user);
+        cart.setAppliedCouponCode(null);
+        cartRepository.save(cart);
+        return getCart();
     }
     public CartDTO addItem(AddCartItemRequest request) {
         User user = authService.getCurrentUser();
@@ -150,6 +226,10 @@ public class CartService {
         Product product = item.getProduct();
 
         if (request.getQuantity() != null) {
+            if (request.getQuantity() <= 0) {
+                cartItemRepository.delete(item);
+                return getCart();
+            }
             if (request.getQuantity() < product.getMinOrderQty()) {
                 throw new BadRequestException("Minimum order quantity is " + product.getMinOrderQty() + " KG");
             }
@@ -180,11 +260,77 @@ public class CartService {
         User user = authService.getCurrentUser();
         Cart cart = getOrCreateCart(user);
         cartItemRepository.deleteByCartId(cart.getId());
+        if (cart.getAppliedCouponCode() != null) {
+            cart.setAppliedCouponCode(null);
+            cartRepository.save(cart);
+        }
+    }
+
+    private Offer findValidOfferByCode(String code) {
+        LocalDate today = LocalDate.now();
+        return offerRepository.findByActiveTrueOrderByCreatedAtDesc().stream()
+                .filter(o -> o.getCode() != null && o.getCode().trim().equalsIgnoreCase(code.trim()))
+                .filter(o -> o.getStartDate() == null || !today.isBefore(o.getStartDate()))
+                .filter(o -> o.getEndDate() == null || !today.isAfter(o.getEndDate()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private BigDecimal calculateEligibleSubtotal(List<CartItem> items, Offer offer) {
+        BigDecimal sum = BigDecimal.ZERO;
+        for (CartItem item : items) {
+            Product product = item.getProduct();
+            if (product == null) continue;
+            boolean matchesProduct = offer.getProductId() == null || offer.getProductId().equals(product.getId());
+            Long catId = product.getCategory() != null ? product.getCategory().getId() : product.getCategoryId();
+            boolean matchesCategory = offer.getCategoryId() == null || offer.getCategoryId().equals(catId);
+            if (matchesProduct && matchesCategory) {
+                BigDecimal line = productService.effectivePrice(product)
+                        .multiply(BigDecimal.valueOf(item.getQuantity()));
+                sum = sum.add(line);
+            }
+        }
+        return sum;
     }
 
     public List<CartItem> getActiveCartItems(User user) {
         Cart cart = getOrCreateCart(user);
         return cartItemRepository.findByCartIdOrderByCreatedAtAsc(cart.getId());
+    }
+
+    public BigDecimal calculateCouponDiscount(User user, List<CartItem> items, String couponCodeOverride) {
+        if (items == null || items.isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        Cart cart = getOrCreateCart(user);
+        String code = (couponCodeOverride != null && !couponCodeOverride.isBlank())
+                ? couponCodeOverride
+                : cart.getAppliedCouponCode();
+        if (code == null || code.isBlank()) {
+            return BigDecimal.ZERO;
+        }
+        Offer offer = findValidOfferByCode(code);
+        if (offer == null || offer.getDiscountPercent() == null) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal discountedSubtotal = items.stream()
+                .map(i -> productService.effectivePrice(i.getProduct()).multiply(BigDecimal.valueOf(i.getQuantity())))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal eligible = calculateEligibleSubtotal(items, offer);
+        if (eligible.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal couponDiscount = eligible.multiply(offer.getDiscountPercent())
+                .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+        return couponDiscount.compareTo(discountedSubtotal) > 0 ? discountedSubtotal : couponDiscount;
+    }
+
+    public void clearAppliedCoupon(User user) {
+        Cart cart = getOrCreateCart(user);
+        if (cart.getAppliedCouponCode() != null) {
+            cart.setAppliedCouponCode(null);
+            cartRepository.save(cart);
+        }
     }
 
     private void validateCutting(Product product, String cutting) {
@@ -215,6 +361,8 @@ public class CartService {
         dto.setCategoryName(product.getCategory() != null ? product.getCategory().getName() : "");
         dto.setQuantity(item.getQuantity());
         dto.setCuttingOption(item.getCuttingOption());
+        dto.setUnit(product.getUnit() != null ? product.getUnit() : "KG");
+        dto.setDiscountPercent(product.getDiscountPercent());
         dto.setUnitPrice(product.getPricePerKg());
         dto.setEffectiveUnitPrice(productService.effectivePrice(product));
         dto.setSubtotal(productService.effectivePrice(product).multiply(BigDecimal.valueOf(item.getQuantity())));

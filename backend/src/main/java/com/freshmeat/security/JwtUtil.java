@@ -53,10 +53,31 @@ public class JwtUtil {
     }
 
     public String generateToken(Long userId, String username, String role) {
+        return generateToken(userId, username, role, 1);
+    }
+
+    public String generateToken(Long userId, String username, String role, int tokenVersion) {
         Map<String, Object> claims = new HashMap<>();
         claims.put("userId", userId);
         claims.put("role", role);
+        claims.put("tokenVersion", tokenVersion);
         return createToken(claims, username);
+    }
+
+    public Integer extractTokenVersion(String token) {
+        Object val = extractAllClaims(token).get("tokenVersion");
+        if (val instanceof Number number) {
+            return number.intValue();
+        }
+        return null;
+    }
+
+    public Long extractUserId(String token) {
+        Object val = extractAllClaims(token).get("userId");
+        if (val instanceof Number number) {
+            return number.longValue();
+        }
+        return null;
     }
 
     private String createToken(Map<String, Object> claims, String subject) {

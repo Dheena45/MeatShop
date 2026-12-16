@@ -19,6 +19,8 @@ public interface UserRepository extends MongoRepository<User, Long>, UserReposit
 
     boolean existsByPhone(String phone);
 
+    Optional<User> findByPhone(String phone);
+
     Optional<User> findByEmailAndEnabledTrue(String email);
 
     List<User> findByRole(Role role);

@@ -15,6 +15,8 @@ public class CartItemDTO {
     private String categoryName;
     private Integer quantity;
     private String cuttingOption;
+    private String unit;
+    private BigDecimal discountPercent;
     private BigDecimal unitPrice;
     private BigDecimal effectiveUnitPrice;
     private BigDecimal subtotal;

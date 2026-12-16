@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { apiCall } from '../lib/api';
 
 /* Shared site footer, ported from renderSharedFooter() in app.js. Contact
@@ -56,8 +57,8 @@ export default function Footer() {
         <div className="footer-bottom d-flex flex-wrap justify-content-between align-items-center">
           <span>&copy; {new Date().getFullYear()} FreshMeat. All rights reserved.</span>
           <span>
-            <a href="#">Terms &amp; Conditions</a> &nbsp;|&nbsp;
-            <a href="#">Privacy Policy</a>
+            <Link to="/terms">Terms &amp; Conditions</Link> &nbsp;|&nbsp;
+            <Link to="/privacy">Privacy Policy</Link>
           </span>
         </div>
       </div>

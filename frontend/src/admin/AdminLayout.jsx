@@ -24,6 +24,7 @@ const MAIN_MENU = [
 ];
 
 const SETTINGS_MENU = [
+  { key: 'account-settings', href: '/admin/account-settings', icon: 'fa-solid fa-user-shield', label: 'Account Settings' },
   { key: 'site-settings', href: '/admin/site-settings', icon: 'fa-solid fa-chart-simple', label: 'Site Settings' },
   { key: 'contact-settings', href: '/admin/contact-settings', icon: 'fa-solid fa-address-card', label: 'Contact Settings' }
 ];
@@ -41,6 +42,7 @@ const PAGE_META = {
   reviews: ['Reviews', 'Moderate customer feedback'],
   offers: ['Offers', 'Discounts, coupons & promotions'],
   'contact-messages': ['Contact Messages', 'Customer enquiries from the Get in Touch form'],
+  'account-settings': ['Account Settings', 'Admin profile, email/password security & login history'],
   'site-settings': ['Site Settings', 'Manage home page hero statistics'],
   'contact-settings': ['Contact Settings', 'Manage store-wide contact & footer details']
 };

@@ -39,10 +39,15 @@ public class WebConfig implements WebMvcConfigurer {
                 .toUri()
                 .toString();
 
+        String uploadsRootPath = Paths.get("uploads")
+                .toAbsolutePath()
+                .toUri()
+                .toString();
+
         registry.addResourceHandler("/uploads/products/**")
                 .addResourceLocations(absolutePath);
 
         registry.addResourceHandler("/uploads/**")
-                .addResourceLocations(absolutePath);
+                .addResourceLocations(absolutePath, uploadsRootPath);
     }
 }

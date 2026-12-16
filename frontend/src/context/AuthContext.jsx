@@ -10,6 +10,7 @@ import {
   saveAuth,
   clearAuth
 } from '../lib/auth';
+import { apiCall } from '../lib/api';
 
 /* Section-aware auth context.
    The active role is derived from the URL (/admin/* => admin, /delivery/* =>
@@ -39,6 +40,39 @@ export function AuthProvider({ children }) {
 
   const refresh = useCallback(() => setVersion(v => v + 1), []);
 
+  // Restore & validate customer session ONLY when a customer session exists.
+  // Never call /api/profile for unauthenticated visitors.
+  useEffect(() => {
+    if (role !== 'customer') return;
+    if (!isLoggedInFor('customer')) return;
+    let cancelled = false;
+    apiCall('/api/profile')
+      .then(res => {
+        if (cancelled || !res || !res.data) return;
+        const p = res.data;
+        if (String(p.role || '').toUpperCase() === 'CUSTOMER') {
+          saveAuth(getToken('customer'), {
+            id: p.id,
+            name: p.name,
+            email: p.email,
+            phone: p.phone,
+            profileImage: p.profileImage,
+            role: p.role,
+            mobileVerified: p.mobileVerified
+          });
+          refresh();
+        }
+      })
+      .catch(err => {
+        if (cancelled) return;
+        if (err && err.status === 401) {
+          clearAuth('customer');
+          refresh();
+        }
+      });
+    return () => { cancelled = true; };
+  }, [role, refresh]);
+
   // Another tab logging in/out should update the header without a reload.
   useEffect(() => {
     function onStorage() { refresh(); }
@@ -50,14 +84,27 @@ export function AuthProvider({ children }) {
     role,
     user,
     token,
-    isLoggedIn: !!token,
+    isLoggedIn: isLoggedInFor(role),
     isAdmin: !!(user && (user.role === 'ADMIN' || user.role === 'ROLE_ADMIN' || String(user.role).toUpperCase() === 'ADMIN')),
     isDeliveryBoy: !!(user && (user.role === 'DELIVERY_BOY' || user.role === 'ROLE_DELIVERY_BOY' || String(user.role).toUpperCase() === 'DELIVERY_BOY')),
     /* Stores under the role implied by the server-returned user, then refreshes. */
     save: (tok, u) => { saveAuth(tok, u); refresh(); },
-    logout: () => { clearAuth(role); refresh(); },
+    logout: () => {
+      if (role === 'customer') {
+        apiCall('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      }
+      clearAuth(role);
+      refresh();
+    },
     /* Logout of the customer session specifically (profile page). */
-    logoutRole: (r) => { clearAuth(r || role); refresh(); },
+    logoutRole: (r) => {
+      const target = r || role;
+      if (target === 'customer') {
+        apiCall('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      }
+      clearAuth(target);
+      refresh();
+    },
     refresh
   }), [role, user, token, refresh]);
 

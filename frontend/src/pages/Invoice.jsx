@@ -94,7 +94,7 @@ export default function Invoice() {
           return;
         }
       } else if (!isLoggedIn) {
-        navigate('/login?redirect=' + encodeURIComponent('/invoice?order=' + orderId));
+        navigate('/auth?redirect=' + encodeURIComponent('/invoice?order=' + orderId));
         return;
       }
 
@@ -110,7 +110,7 @@ export default function Invoice() {
         if (cancelled) return;
         if (e.status === 401 || e.status === 403) {
           if (isAdminMode) { logout(); navigate('/login?role=admin'); }
-          else { logout(); navigate('/login?redirect=' + encodeURIComponent('/invoice?order=' + orderId)); }
+          else { logout(); navigate('/auth?redirect=' + encodeURIComponent('/invoice?order=' + orderId)); }
           return;
         }
         setError(e.message || 'Could not load the invoice.');

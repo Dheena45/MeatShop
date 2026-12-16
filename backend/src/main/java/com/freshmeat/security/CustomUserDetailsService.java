@@ -20,18 +20,35 @@ public class CustomUserDetailsService implements UserDetailsService {
     private UserRepository userRepository;
 
     @Override
-    public UserDetails loadUserByUsername(String email) throws UsernameNotFoundException {
-        User user = userRepository.findByEmailIgnoreCase(email)
-                .orElseThrow(() -> new UsernameNotFoundException("User not found with email: " + email));
+    public UserDetails loadUserByUsername(String identifier) throws UsernameNotFoundException {
+        User user = findByIdentifier(identifier)
+                .orElseThrow(() -> new UsernameNotFoundException("User not found: " + identifier));
+
+        String principal = (user.getEmail() != null && !user.getEmail().isBlank())
+                ? user.getEmail()
+                : user.getPhone();
 
         List<GrantedAuthority> authorities = Collections.singletonList(
                 new SimpleGrantedAuthority("ROLE_" + user.getRole().name()));
 
+        String encodedPassword = (user.getPassword() != null && !user.getPassword().isBlank())
+                ? user.getPassword()
+                : "{noop}";
+
         return org.springframework.security.core.userdetails.User
-                .withUsername(user.getEmail())
-                .password(user.getPassword())
+                .withUsername(principal)
+                .password(encodedPassword)
                 .authorities(authorities)
-                .disabled(!user.getEnabled())
+                .disabled(!Boolean.TRUE.equals(user.getEnabled()))
                 .build();
+    }
+
+    public java.util.Optional<User> findByIdentifier(String identifier) {
+        if (identifier == null || identifier.isBlank()) {
+            return java.util.Optional.empty();
+        }
+        String trimmed = identifier.trim();
+        return userRepository.findByEmailIgnoreCase(trimmed)
+                .or(() -> userRepository.findByPhone(trimmed));
     }
 }

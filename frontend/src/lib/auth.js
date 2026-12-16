@@ -64,16 +64,30 @@ export function getUser(role) {
 }
 
 export function isLoggedIn(role) {
-  return !!getToken(role);
+  const r = activeRole(role);
+  if (r === 'customer') {
+    return !!(getToken('customer') || getUser('customer'));
+  }
+  return !!getToken(r);
 }
 
 /* Saves ONLY the role's own keys. The storage role is taken from the user's
    server-returned role, so an admin or delivery boy logging in through the
-   shared login page lands in their own keys without touching another role. */
+   staff login page lands in their own keys without touching another role. */
 export function saveAuth(token, user) {
-  const k = keys(roleKeyForUser(user));
-  if (token) localStorage.setItem(k.token, token);
-  localStorage.setItem(k.user, JSON.stringify(user || {}));
+  const roleKey = roleKeyForUser(user);
+  const k = keys(roleKey);
+  if (token) {
+    localStorage.setItem(k.token, token);
+  }
+  if (user) {
+    const safeUser = { ...user };
+    delete safeUser.password;
+    delete safeUser.passwordHash;
+    localStorage.setItem(k.user, JSON.stringify(safeUser));
+  } else {
+    localStorage.setItem(k.user, JSON.stringify({}));
+  }
 }
 
 /* Clears ONLY the given role (or the page role). */

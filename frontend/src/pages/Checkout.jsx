@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { apiCall } from '../lib/api';
 import { fmtMoney } from '../lib/format';
 import { showToast } from '../lib/toast';
@@ -11,7 +11,14 @@ import { useCart } from '../context/CartContext';
 
 /* Checkout — ported from checkout.html + js/checkout.js */
 export default function Checkout() {
+  const location = useLocation();
   const navigate = useNavigate();
+  const preselectedAddressId = (location.state && location.state.selectedAddressId) || (() => {
+    try {
+      const s = sessionStorage.getItem('fm_selected_address_id');
+      return s ? Number(s) : null;
+    } catch { return null; }
+  })();
   const { user, save, token, logout } = useAuth();
   const { setCart, refresh } = useCart();
 
@@ -42,7 +49,7 @@ export default function Checkout() {
   const handleAuthExpired = useCallback(() => {
     logout();
     showToast('Your session has expired. Please log in again.', 'error', { title: 'Session Expired' });
-    setTimeout(() => navigate('/login?redirect=' + encodeURIComponent('/checkout')), 1000);
+    setTimeout(() => navigate('/auth?redirect=' + encodeURIComponent('/checkout')), 1000);
   }, [logout, navigate]);
 
   useEffect(() => {
@@ -83,7 +90,8 @@ export default function Checkout() {
         setSavedAddresses(list);
         setAddressesLoaded(true);
         if (list.length) {
-          const def = list.find(a => a.isDefault) || (list.length === 1 ? list[0] : null);
+          const preferred = preselectedAddressId ? list.find(a => a.id === preselectedAddressId) : null;
+          const def = preferred || list.find(a => a.isDefault) || (list.length === 1 ? list[0] : null);
           if (def) selectAddress(def.id, list);
         }
       } catch (e) {
@@ -290,6 +298,11 @@ export default function Checkout() {
             {/* STEP 1 */}
             <div className="checkout-step">
               <h5><span className="step-num">1</span> Customer Information</h5>
+              {(!fields.name.trim() || !fields.email.trim()) ? (
+                <div className="alert alert-warning py-2 px-3 small mt-2 mb-0">
+                  Please complete your name and email address below for delivery updates and your invoice.
+                </div>
+              ) : null}
               <div className="row g-3 mt-2">
                 <div className="col-md-4">
                   <label className="form-label">Full Name</label>

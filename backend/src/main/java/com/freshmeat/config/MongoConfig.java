@@ -10,17 +10,7 @@ import org.springframework.data.mapping.callback.EntityCallbacks;
 /**
  * Boot's auto-configured {@code MongoTemplate} never picks entity callbacks up
  * from the application context, so the template is declared here in order to
- * install our own lifecycle callback. It performs the two jobs the JPA
- * annotations used to do for every save:
- * <ul>
- *   <li>{@code @GeneratedValue(IDENTITY)} — hand out the next numeric id from
- *       {@link com.freshmeat.repository.SequenceGenerator};</li>
- *   <li>{@code @PrePersist/@PreUpdate} — maintain {@code createdAt}/
- *       {@code updatedAt}.</li>
- * </ul>
- * Everything else (conversion, index creation, repositories) stays exactly as
- * Boot would have configured it: the same {@code MongoDatabaseFactory} and
- * {@code MongoConverter} beans are reused.
+ * install our own lifecycle callback.
  */
 @Configuration
 public class MongoConfig {

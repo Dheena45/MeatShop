@@ -66,7 +66,7 @@ export async function apiCall(path, options = {}) {
 
   let response;
   try {
-    response = await fetch(apiUrl(path), { method, headers, body });
+    response = await fetch(apiUrl(path), { method, headers, body, credentials: 'include' });
   } catch (e) {
     throw { message: 'Network error. Is the server running?', status: 0 };
   }
@@ -91,7 +91,7 @@ export async function downloadFile(path, filename) {
   const headers = {};
   if (token) headers['Authorization'] = 'Bearer ' + token;
 
-  const response = await fetch(apiUrl(path), { headers });
+  const response = await fetch(apiUrl(path), { headers, credentials: 'include' });
   if (!response.ok) {
     let message = 'Download failed';
     try {

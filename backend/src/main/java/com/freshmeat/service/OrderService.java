@@ -65,6 +65,9 @@ public class OrderService {
     @Autowired
     private DeliveryAssignmentRepository deliveryAssignmentRepository;
 
+    @Autowired
+    private com.freshmeat.repository.DeliveryAddressRepository deliveryAddressRepository;
+
     private static final BigDecimal DELIVERY_CHARGE = new BigDecimal("40");
     private static final BigDecimal FREE_DELIVERY_THRESHOLD = new BigDecimal("499");
     private static final BigDecimal TAX_RATE = new BigDecimal("0.00"); // 0% for simplicity, adjustable
@@ -101,30 +104,45 @@ public class OrderService {
      */
     public OrderDTO placeOrder(OrderRequest request) {
         User user = authService.getCurrentUser();
+        return createOrderInternal(user, request, false, null);
+    }
 
-        List<CartItem> cartItems = cartService.getActiveCartItems(user);
-        if (cartItems.isEmpty()) {
-            throw new BadRequestException("Your cart is empty");
-        }
+    /**
+     * Creates an already-verified ONLINE order (status CONFIRMED, payment PAID)
+     * only after the payment gateway signature has been verified on the backend.
+     */
+    public OrderDTO placeVerifiedOnlineOrder(User user, OrderRequest request, String transactionRef) {
+        return createOrderInternal(user, request, true, transactionRef);
+    }
 
-        List<CartItem> selectedItems = new ArrayList<>();
-        if (request.getCartItemIds() != null && !request.getCartItemIds().isEmpty()) {
-            for (CartItem item : cartItems) {
-                if (request.getCartItemIds().contains(item.getId())) {
-                    selectedItems.add(item);
-                }
+    /**
+     * Validates cart, stock, and address, and returns the authoritative backend
+     * grand total before initiating an online payment session.
+     */
+    public BigDecimal validateAndComputePayableTotal(User user, OrderRequest request) {
+        resolveAddressAndContact(user, request);
+        List<CartItem> selectedItems = resolveSelectedCartItems(user, request);
+        validateStock(selectedItems);
+        return calculateTotals(user, selectedItems, request.getCouponCode()).grandTotal;
+    }
+
+    private OrderDTO createOrderInternal(User user, OrderRequest request, boolean verifiedOnlinePaid, String transactionRef) {
+        String idempotencyKey = request.getIdempotencyKey() != null && !request.getIdempotencyKey().isBlank()
+                ? request.getIdempotencyKey().trim()
+                : null;
+        if (idempotencyKey != null) {
+            Order existing = orderRepository.findByUserIdAndIdempotencyKey(user.getId(), idempotencyKey).orElse(null);
+            if (existing != null) {
+                return toDTO(existing);
             }
-        } else {
-            selectedItems.addAll(cartItems);
         }
 
-        if (selectedItems.isEmpty()) {
-            throw new BadRequestException("No items selected for order");
-        }
+        resolveAddressAndContact(user, request);
+        List<CartItem> selectedItems = resolveSelectedCartItems(user, request);
 
         validateStock(selectedItems);
 
-        BigdecimalHelper helper = calculateTotals(selectedItems, request.getCouponCode());
+        BigdecimalHelper helper = calculateTotals(user, selectedItems, request.getCouponCode());
 
         Order order = new Order();
         order.setUser(user);
@@ -132,10 +150,12 @@ public class OrderService {
         order.setCustomerPhone(request.getCustomerPhone());
         order.setSubtotal(helper.subtotal);
         order.setDiscountAmount(helper.discount);
-        order.setDeliveryCharge(deliveryChargeFor(helper.subtotal));
+        order.setDeliveryCharge(helper.deliveryCharge);
         order.setTax(helper.tax);
         order.setGrandTotal(helper.grandTotal);
-        order.setDeliverySlot(request.getDeliverySlot());
+        order.setDeliverySlot(request.getDeliverySlot() != null && !request.getDeliverySlot().isBlank()
+                ? request.getDeliverySlot().trim()
+                : "Express Delivery");
         order.setDeliveryDoor(request.getDeliveryDoor());
         order.setDeliveryStreet(request.getDeliveryStreet());
         order.setDeliveryArea(request.getDeliveryArea());
@@ -143,6 +163,7 @@ public class OrderService {
         order.setDeliveryState(request.getDeliveryState());
         order.setDeliveryPincode(request.getDeliveryPincode());
         order.setNotes(request.getNotes());
+        order.setIdempotencyKey(idempotencyKey);
         order.setOrderNumber(generateOrderNumber());
 
         for (CartItem item : selectedItems) {
@@ -164,19 +185,23 @@ public class OrderService {
         }
 
         PaymentMethod method = parsePaymentMethod(request.getPaymentMethod());
+        String channel = request.getPaymentChannel();
 
-        // Every order is created PLACED. An online order stays here until the
-        // payment gateway confirms success (confirmOnlinePayment); a COD order
-        // stays here until the admin confirms it. COD payment itself is always
-        // created PENDING and only becomes PAID when cash is collected at the door.
-        order.setStatus(OrderStatus.PLACED);
-        paymentService.createPayment(order, method, order.getGrandTotal());
+        if (verifiedOnlinePaid) {
+            order.setStatus(OrderStatus.CONFIRMED);
+            Payment payment = paymentService.createPayment(order, PaymentMethod.ONLINE, channel, order.getGrandTotal());
+            payment.setPaymentStatus(PaymentStatus.PAID);
+            payment.setPaidAt(LocalDateTime.now());
+            if (transactionRef != null && !transactionRef.isBlank()) {
+                payment.setTransactionRef(transactionRef.trim());
+            }
+        } else {
+            // Every non-verified order is created PLACED. COD payment itself is
+            // always created PENDING and only becomes PAID when cash is collected.
+            order.setStatus(OrderStatus.PLACED);
+            paymentService.createPayment(order, method, channel, order.getGrandTotal());
+        }
 
-        // One insert carries the order, its items and its payment. It is written
-        // BEFORE the stock and cart side effects on purpose: if a later step
-        // fails, the customer still has a real order (and an operator can fix the
-        // stock), whereas decrementing stock first and then failing to save would
-        // leave inventory silently reduced for an order that never existed.
         order = orderRepository.save(order);
 
         for (CartItem item : selectedItems) {
@@ -185,8 +210,74 @@ public class OrderService {
             productRepository.save(product);
             cartItemRepository.delete(item);
         }
+        cartService.clearAppliedCoupon(user);
 
         return toDTO(order);
+    }
+
+    private List<CartItem> resolveSelectedCartItems(User user, OrderRequest request) {
+        List<CartItem> cartItems = cartService.getActiveCartItems(user);
+        if (cartItems.isEmpty()) {
+            throw new BadRequestException("Your cart is empty");
+        }
+
+        List<CartItem> selectedItems = new ArrayList<>();
+        if (request.getCartItemIds() != null && !request.getCartItemIds().isEmpty()) {
+            for (CartItem item : cartItems) {
+                if (request.getCartItemIds().contains(item.getId())) {
+                    selectedItems.add(item);
+                }
+            }
+        } else {
+            selectedItems.addAll(cartItems);
+        }
+
+        if (selectedItems.isEmpty()) {
+            throw new BadRequestException("No items selected for order");
+        }
+        return selectedItems;
+    }
+
+    private void resolveAddressAndContact(User user, OrderRequest request) {
+        if (request.getAddressId() != null) {
+            DeliveryAddress addr = deliveryAddressRepository.findById(request.getAddressId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Selected delivery address not found"));
+            if (!user.getId().equals(addr.getUserId())) {
+                throw new UnauthorizedException("You do not have access to this delivery address");
+            }
+            if (isBlank(request.getDeliveryDoor())) request.setDeliveryDoor(addr.getDoorNumber());
+            if (isBlank(request.getDeliveryStreet())) request.setDeliveryStreet(addr.getStreet());
+            if (isBlank(request.getDeliveryArea())) request.setDeliveryArea(addr.getArea());
+            if (isBlank(request.getDeliveryCity())) request.setDeliveryCity(addr.getCity());
+            if (isBlank(request.getDeliveryState())) request.setDeliveryState(addr.getState());
+            if (isBlank(request.getDeliveryPincode())) request.setDeliveryPincode(addr.getPincode());
+            if (isBlank(request.getCustomerName())) request.setCustomerName(addr.getReceiverName());
+            if (isBlank(request.getCustomerPhone())) request.setCustomerPhone(addr.getReceiverPhone());
+        }
+
+        if (isBlank(request.getCustomerName())) {
+            request.setCustomerName(!isBlank(user.getName()) ? user.getName().trim() : "Customer");
+        }
+        if (isBlank(request.getCustomerPhone())) {
+            request.setCustomerPhone(user.getPhone());
+        }
+        if (isBlank(request.getCustomerPhone()) || !request.getCustomerPhone().trim().matches("^[6-9][0-9]{9}$")) {
+            throw new BadRequestException("Enter a valid 10-digit mobile number starting with 6, 7, 8, or 9.");
+        }
+        if (isBlank(request.getDeliveryDoor()) || isBlank(request.getDeliveryStreet())
+                || isBlank(request.getDeliveryArea()) || isBlank(request.getDeliveryCity())) {
+            throw new BadRequestException("Complete delivery address is required.");
+        }
+        if (isBlank(request.getDeliveryState())) {
+            request.setDeliveryState("India");
+        }
+        if (isBlank(request.getDeliveryPincode()) || !request.getDeliveryPincode().trim().matches("^[0-9]{6}$")) {
+            throw new BadRequestException("Pincode must be 6 digits");
+        }
+    }
+
+    private boolean isBlank(String s) {
+        return s == null || s.isBlank();
     }
 
     public OrderDTO getOrderForUser(Long orderId) {
@@ -504,7 +595,7 @@ public class OrderService {
         }
     }
 
-    private BigdecimalHelper calculateTotals(List<CartItem> items, String couponCode) {
+    private BigdecimalHelper calculateTotals(User user, List<CartItem> items, String couponCode) {
         BigDecimal subtotal = BigDecimal.ZERO;
         BigDecimal discount = BigDecimal.ZERO;
 
@@ -521,10 +612,16 @@ public class OrderService {
             discount = discount.add(lineOriginal.subtract(item.getSubtotal()));
         }
 
-        BigDecimal discountedSubtotal = subtotal.subtract(discount);
-        BigDecimal deliveryCharge = deliveryChargeFor(discountedSubtotal);
-        BigDecimal tax = discountedSubtotal.multiply(TAX_RATE).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal grandTotal = discountedSubtotal.add(deliveryCharge).add(tax);
+        BigDecimal couponDiscount = cartService.calculateCouponDiscount(user, items, couponCode);
+        discount = discount.add(couponDiscount);
+
+        BigDecimal afterCoupon = subtotal.subtract(discount);
+        if (afterCoupon.compareTo(BigDecimal.ZERO) < 0) {
+            afterCoupon = BigDecimal.ZERO;
+        }
+        BigDecimal deliveryCharge = deliveryChargeFor(afterCoupon);
+        BigDecimal tax = afterCoupon.multiply(TAX_RATE).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal grandTotal = afterCoupon.add(deliveryCharge).add(tax);
 
         BigdecimalHelper helper = new BigdecimalHelper();
         helper.subtotal = subtotal;
@@ -581,7 +678,9 @@ public class OrderService {
         dto.setDeliveryState(order.getDeliveryState());
         dto.setDeliveryPincode(order.getDeliveryPincode());
         dto.setNotes(order.getNotes());
+        dto.setCancellationReason(order.getCancellationReason());
         dto.setPaymentMethod(order.getPayment() != null ? order.getPayment().getPaymentMethod().name() : null);
+        dto.setPaymentChannel(order.getPayment() != null ? order.getPayment().getPaymentChannel() : null);
         dto.setPaymentStatus(order.getPayment() != null ? order.getPayment().getPaymentStatus().name() : null);
         dto.setPaidAt(order.getPayment() != null ? order.getPayment().getPaidAt() : null);
         dto.setTransactionRef(order.getPayment() != null ? order.getPayment().getTransactionRef() : null);
@@ -598,6 +697,10 @@ public class OrderService {
                 line.setProductId(oi.getProductId());
                 line.setProductName(oi.getProductName());
                 line.setProductImage(oi.getProduct() != null ? oi.getProduct().getImageUrl() : null);
+                line.setCategoryName(oi.getProduct() != null && oi.getProduct().getCategory() != null
+                        ? oi.getProduct().getCategory().getName() : null);
+                line.setUnit(oi.getProduct() != null && oi.getProduct().getUnit() != null
+                        ? oi.getProduct().getUnit() : "KG");
                 line.setQuantity(oi.getQuantity());
                 line.setCuttingOption(oi.getCuttingOption());
                 line.setPricePerKg(oi.getPricePerKg());

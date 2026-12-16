@@ -32,17 +32,33 @@ public class DeliveryAddress {
 
     private String label;
 
+    private String addressType;
+
     private String doorNumber;
+
+    private String towerFloor;
 
     private String street;
 
     private String area;
+
+    private String landmark;
 
     private String city;
 
     private String state;
 
     private String pincode;
+
+    private String receiverName;
+
+    private String receiverPhone;
+
+    private String contactType;
+
+    private Double latitude;
+
+    private Double longitude;
 
     private Boolean isDefault = false;
 

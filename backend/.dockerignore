@@ -5,6 +5,4 @@ target/
 .vscode/
 *.iml
 uploads/
-fix-product-images.sql
-update-product-images.sql
-"meatshop images/"
+*.log

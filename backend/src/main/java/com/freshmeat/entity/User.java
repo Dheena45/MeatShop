@@ -1,5 +1,6 @@
 package com.freshmeat.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.freshmeat.enums.Role;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
@@ -32,20 +33,29 @@ public class User {
 
     private String name;
 
-    @Indexed(name = "idx_users_email", unique = true)
+    @Indexed(name = "idx_users_email", unique = true, sparse = true)
     private String email;
 
-    @Indexed(name = "idx_users_phone", unique = true)
+    @Indexed(name = "idx_users_phone", unique = true, sparse = true)
     private String phone;
 
+    @JsonIgnore
     private String password;
+
+    private String profileImage;
 
     @Indexed(name = "idx_users_role")
     private Role role = Role.CUSTOMER;
 
     private Boolean enabled = true;
 
+    private Boolean mobileVerified = false;
+
+    private Integer tokenVersion = 1;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
+    private LocalDateTime lastLoginAt;
 }

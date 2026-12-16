@@ -1,166 +1,512 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { apiCall } from '../lib/api';
-import { fmtMoney, fmtDateOnly } from '../lib/format';
+import { fmtMoney } from '../lib/format';
 import { showToast } from '../lib/toast';
 import Spinner from '../components/Spinner';
+import OrderSuccessModal from '../components/OrderSuccessModal';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 
-/* Simulated UPI gateway — ported from payment.html + js/payment.js */
+const UPI_APPS = [
+  { id: 'UPI_GPAY', label: 'Google Pay', sub: 'Pay via GPay UPI', icon: 'fa-brands fa-google-pay' },
+  { id: 'UPI_PHONEPE', label: 'PhonePe', sub: 'Pay via PhonePe UPI', icon: 'fa-solid fa-mobile-screen-button' },
+  { id: 'UPI_PAYTM', label: 'Paytm', sub: 'Pay via Paytm UPI', icon: 'fa-solid fa-wallet' },
+  { id: 'UPI', label: 'Other UPI Apps', sub: 'BHIM, Amazon Pay & more', icon: 'fa-solid fa-qrcode' }
+];
+
+const OTHER_ONLINE_METHODS = [
+  { id: 'CREDIT_CARD', label: 'Credit Card', sub: 'Visa, Mastercard, RuPay, Amex', icon: 'fa-regular fa-credit-card' },
+  { id: 'DEBIT_CARD', label: 'Debit Card', sub: 'All major bank debit cards', icon: 'fa-solid fa-credit-card' },
+  { id: 'NET_BANKING', label: 'Net Banking', sub: 'HDFC, ICICI, SBI, Axis & more', icon: 'fa-solid fa-building-columns' }
+];
+
+function createIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return 'FM-' + crypto.randomUUID();
+  }
+  return 'FM-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+function loadRazorpayScript() {
+  return new Promise(resolve => {
+    if (window.Razorpay) { resolve(true); return; }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
 export default function Payment() {
   const [searchParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
-  const orderId = searchParams.get('order');
-  const { logout } = useAuth();
+  const existingOrderId = searchParams.get('order');
+  const stateAddrId = location.state && location.state.selectedAddressId ? location.state.selectedAddressId : null;
+
+  const { user, logout } = useAuth();
   const { refresh } = useCart();
 
-  const [order, setOrder] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [cart, setCart] = useState(null);
+  const [existingOrder, setExistingOrder] = useState(null);
+  const [addressId, setAddressId] = useState(null);
+  const [gatewayConfig, setGatewayConfig] = useState({
+    gateway: 'cod_only',
+    onlineEnabled: false,
+    codEnabled: false,
+    supportedMethods: []
+  });
 
-  const loadPayment = useCallback(async () => {
+  const [selectedMethod, setSelectedMethod] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [paymentFailureMsg, setPaymentFailureMsg] = useState('');
+  const [placedOrder, setPlacedOrder] = useState(null);
+  const idempotencyKeyRef = useRef(createIdempotencyKey());
+  const loadedKeyRef = useRef('');
+
+  const supportedSet = useMemo(
+    () => new Set(gatewayConfig.supportedMethods || []),
+    [gatewayConfig.supportedMethods]
+  );
+
+  const loadData = useCallback(async (forceReload = false) => {
+    const loadKey = existingOrderId || 'cart-checkout';
+    if (!forceReload && loadedKeyRef.current === loadKey) return;
+    loadedKeyRef.current = loadKey;
+
+    setLoading(true);
+    setError('');
     try {
-      const res = await apiCall('/api/orders/' + orderId);
-      const o = res.data;
-      if (!o || (o.paymentMethod || '') !== 'ONLINE') {
-        setError('This order does not require an online payment.'); return;
+      const cfgRes = await apiCall('/api/payments/config');
+      const cfg = cfgRes.data || {};
+      const methods = Array.isArray(cfg.supportedMethods) ? cfg.supportedMethods : [];
+      setGatewayConfig({
+        gateway: cfg.gateway || 'cod_only',
+        onlineEnabled: Boolean(cfg.onlineEnabled),
+        codEnabled: Boolean(cfg.codEnabled),
+        supportedMethods: methods,
+        razorpayKeyId: cfg.razorpayKeyId || ''
+      });
+
+      const supported = new Set(methods);
+      if (cfg.onlineEnabled && supported.has('UPI_GPAY')) {
+        setSelectedMethod('UPI_GPAY');
+      } else if (supported.has('CASH_ON_DELIVERY') && !existingOrderId) {
+        setSelectedMethod('CASH_ON_DELIVERY');
+      } else {
+        setSelectedMethod(methods[0] || '');
       }
-      if (o.status === 'CANCELLED' || o.paymentStatus === 'CANCELLED') {
-        setError('This payment was cancelled.'); return;
+
+      if (existingOrderId) {
+        const ordRes = await apiCall('/api/orders/' + existingOrderId);
+        const o = ordRes.data;
+        if (!o || (o.paymentMethod || '') !== 'ONLINE') {
+          setError('This order does not require an online payment.');
+          return;
+        }
+        if (o.status === 'CANCELLED' || o.paymentStatus === 'CANCELLED') {
+          setError('This payment was cancelled.');
+          return;
+        }
+        if (o.paymentStatus === 'PAID') {
+          setPlacedOrder(o);
+        } else if (!cfg.onlineEnabled) {
+          setError('Online payment gateway is not configured on the server.');
+          return;
+        }
+        setExistingOrder(o);
+        return;
       }
-      setOrder(o);
+
+      const [cartRes, addrRes] = await Promise.all([
+        apiCall('/api/cart'),
+        apiCall('/api/addresses')
+      ]);
+
+      const c = cartRes.data;
+      if (!c || !(c.items || []).length) {
+        setCart(c || { items: [], grandTotal: 0 });
+        setError('Your cart is empty. Add items before proceeding to payment.');
+        return;
+      }
+      setCart(c);
+
+      const list = (addrRes.data || []).filter(a => a && a.city && a.pincode);
+      let storedAddrId = null;
+      try {
+        const s = sessionStorage.getItem('fm_selected_address_id');
+        storedAddrId = s ? Number(s) : null;
+      } catch { /* ignore */ }
+
+      const preferredId = stateAddrId || storedAddrId;
+      const chosen = (preferredId && list.find(a => a.id === preferredId))
+        || list.find(a => a.isDefault)
+        || list[0]
+        || null;
+
+      if (!chosen) {
+        navigate('/add-address?autodetect=1', { replace: true });
+        return;
+      }
+      setAddressId(chosen.id);
     } catch (e) {
       if (e.status === 401 || e.status === 403) {
         logout();
-        navigate('/login?redirect=' + encodeURIComponent('/payment?order=' + orderId));
+        navigate('/auth?redirect=' + encodeURIComponent('/payment' + (existingOrderId ? '?order=' + existingOrderId : '')));
         return;
       }
-      setError(e.message || 'Could not load payment details.');
+      setError(e.message || 'Could not load payment configuration. Please try again.');
+    } finally {
+      setLoading(false);
     }
-  }, [orderId, logout, navigate]);
+  }, [existingOrderId, stateAddrId, logout, navigate]);
 
   useEffect(() => {
-    if (!orderId) { setError('Missing order reference.'); return; }
-    loadPayment();
-  }, [orderId, loadPayment]);
+    loadData(false);
+  }, [loadData]);
 
-  async function submitResult(success) {
-    if (busy) return;
+  const payableAmount = existingOrder
+    ? Number(existingOrder.grandTotal || 0)
+    : Number((cart && cart.grandTotal) || 0);
+
+  const isCod = selectedMethod === 'CASH_ON_DELIVERY';
+
+  async function handlePayClick() {
+    if (busy || placedOrder) return;
+    if (!selectedMethod || !supportedSet.has(selectedMethod)) {
+      showToast('Please select an available payment method.', 'warning');
+      return;
+    }
+
+    setPaymentFailureMsg('');
+
+    if (existingOrder) {
+      showToast('Please complete payment using the configured payment gateway.', 'info');
+      return;
+    }
+
+    if (!addressId) {
+      navigate('/add-address?autodetect=1');
+      return;
+    }
+
+    if (isCod) {
+      setBusy(true);
+      try {
+        const res = await apiCall('/api/orders', {
+          method: 'POST',
+          body: {
+            addressId,
+            paymentMethod: 'CASH_ON_DELIVERY',
+            paymentChannel: 'CASH_ON_DELIVERY',
+            couponCode: cart && cart.couponCode ? cart.couponCode : null,
+            idempotencyKey: idempotencyKeyRef.current
+          }
+        });
+        await refresh();
+        setPlacedOrder(res.data);
+      } catch (e) {
+        if (e.status === 401) {
+          logout();
+          navigate('/auth?redirect=' + encodeURIComponent('/payment'));
+          return;
+        }
+        setPaymentFailureMsg(e.message || 'Could not place Cash on Delivery order. Please try again.');
+        showToast(e.message || 'Order placement failed', 'error');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    if (!gatewayConfig.onlineEnabled || gatewayConfig.gateway !== 'razorpay') {
+      setPaymentFailureMsg('Online payment gateway is not configured. Please choose Cash on Delivery.');
+      return;
+    }
+
     setBusy(true);
     try {
-      const body = { success };
-      if (success) {
-        body.transactionRef = 'DEMOUPI-' + new Date().toISOString().replace(/[-:.T]/g, '').slice(0, 14);
+      const initRes = await apiCall('/api/payments/initiate', {
+        method: 'POST',
+        body: {
+          addressId,
+          paymentChannel: selectedMethod,
+          couponCode: cart && cart.couponCode ? cart.couponCode : null,
+          idempotencyKey: idempotencyKeyRef.current
+        }
+      });
+      const data = initRes.data || {};
+      if (data.alreadyCompleted && data.order) {
+        await refresh();
+        setPlacedOrder(data.order);
+        return;
       }
-      await apiCall('/api/orders/' + orderId + '/payment/confirm', { method: 'POST', body });
-      if (success) refresh();
-      const res = await apiCall('/api/orders/' + orderId);
-      setOrder(res.data);
+
+      const loaded = await loadRazorpayScript();
+      if (!loaded || !window.Razorpay) {
+        setPaymentFailureMsg('Could not load Razorpay checkout. Please check your connection and retry.');
+        setBusy(false);
+        return;
+      }
+
+      const rzp = new window.Razorpay({
+        key: data.razorpayKeyId,
+        amount: data.amountInPaise,
+        currency: data.currency || 'INR',
+        name: 'FreshMeat',
+        description: 'FreshMeat Order Payment',
+        order_id: data.gatewayOrderId,
+        prefill: {
+          name: (user && user.name) || '',
+          contact: (user && user.phone) || '',
+          email: (user && user.email) || ''
+        },
+        theme: { color: '#A3080C' },
+        handler: async function (response) {
+          try {
+            const verRes = await apiCall('/api/payments/verify', {
+              method: 'POST',
+              body: {
+                sessionToken: data.sessionToken,
+                outcome: 'SUCCESS',
+                gatewayOrderId: response.razorpay_order_id,
+                gatewayPaymentId: response.razorpay_payment_id,
+                signature: response.razorpay_signature
+              }
+            });
+            const v = verRes.data || {};
+            if (v.verified && v.order) {
+              await refresh();
+              setPlacedOrder(v.order);
+            } else {
+              setPaymentFailureMsg(v.message || 'Payment verification failed.');
+              idempotencyKeyRef.current = createIdempotencyKey();
+            }
+          } catch (err) {
+            setPaymentFailureMsg(err.message || 'Payment verification failed. Your cart is preserved.');
+            idempotencyKeyRef.current = createIdempotencyKey();
+          } finally {
+            setBusy(false);
+          }
+        },
+        modal: {
+          ondismiss: async function () {
+            try {
+              await apiCall('/api/payments/verify', {
+                method: 'POST',
+                body: {
+                  sessionToken: data.sessionToken,
+                  outcome: 'CANCELLED',
+                  failureReason: 'Payment cancelled by customer.'
+                }
+              });
+            } catch { /* ignore */ }
+            setPaymentFailureMsg('Payment was cancelled. Your cart items are preserved — you can retry anytime.');
+            idempotencyKeyRef.current = createIdempotencyKey();
+            setBusy(false);
+          }
+        }
+      });
+      rzp.on('payment.failed', async function (resp) {
+        const reason = (resp && resp.error && resp.error.description) || 'Payment failed at gateway.';
+        try {
+          await apiCall('/api/payments/verify', {
+            method: 'POST',
+            body: {
+              sessionToken: data.sessionToken,
+              outcome: 'FAILED',
+              failureReason: reason
+            }
+          });
+        } catch { /* ignore */ }
+        setPaymentFailureMsg(reason + ' Your cart items are preserved.');
+        idempotencyKeyRef.current = createIdempotencyKey();
+        setBusy(false);
+      });
+      rzp.open();
     } catch (e) {
-      showToast(e.message || 'Could not record the payment result.', 'error');
-    } finally {
+      if (e.status === 401) {
+        logout();
+        navigate('/auth?redirect=' + encodeURIComponent('/payment'));
+        return;
+      }
+      setPaymentFailureMsg(e.message || 'Could not initiate payment.');
+      showToast(e.message || 'Payment initiation failed', 'error');
       setBusy(false);
     }
   }
 
-  if (error) {
+  function renderOptionRow(opt) {
+    const enabled = supportedSet.has(opt.id);
+    const active = selectedMethod === opt.id;
     return (
-      <section className="section-pad pt-4">
-        <div className="container" style={{ maxWidth: 760 }}>
-          <div className="pay-card text-center">
-            <div className="pay-icon-circle fail mx-auto mb-3"><i className="fa-solid fa-triangle-exclamation"></i></div>
-            <h5 className="fw-bold">Payment Unavailable</h5>
-            <p className="text-muted small mb-3">{error}</p>
-            <Link to="/orders" className="btn btn-fm-outline btn-sm"><i className="fa-solid fa-arrow-left me-1"></i>Back to My Orders</Link>
-          </div>
-        </div>
-      </section>
+      <button
+        key={opt.id}
+        type="button"
+        className={'fm-pay-option' + (active ? ' active' : '') + (!enabled ? ' disabled' : '')}
+        onClick={() => enabled && setSelectedMethod(opt.id)}
+        disabled={!enabled || busy}
+      >
+        <span className="fm-pay-option-icon">
+          <i className={opt.icon}></i>
+        </span>
+        <span className="fm-pay-option-text">
+          <strong>{opt.label}</strong>
+          <small>{enabled ? opt.sub : 'Online payment gateway not configured'}</small>
+        </span>
+        <span className="fm-pay-radio" aria-hidden="true">
+          <i className={active ? 'fa-solid fa-circle-dot' : 'fa-regular fa-circle'}></i>
+        </span>
+      </button>
     );
   }
-
-  if (!order) {
-    return (
-      <section className="section-pad pt-4">
-        <div className="container" style={{ maxWidth: 760 }}><Spinner /></div>
-      </section>
-    );
-  }
-
-  const o = order;
-
-  if (o.paymentStatus === 'PAID') {
-    return (
-      <section className="section-pad pt-4">
-        <div className="container" style={{ maxWidth: 760 }}>
-          <div className="pay-card text-center">
-            <div className="pay-icon-circle ok mx-auto mb-3"><i className="fa-solid fa-check"></i></div>
-            <span className="pay-demo-badge mb-2"><i className="fa-solid fa-flask"></i>DEMO GATEWAY</span>
-            <h5 className="fw-bold mt-2 mb-1">Payment Successful</h5>
-            <p className="text-muted small mb-3">Your UPI payment was confirmed and the order is now confirmed for delivery.</p>
-            <div className="pay-card-info mb-3 text-start">
-              <div className="pay-row"><span className="text-muted">Order Number</span><b>{o.orderNumber || ('#' + o.id)}</b></div>
-              <div className="pay-row"><span className="text-muted">Payment Method</span><b>UPI / Online</b></div>
-              <div className="pay-row"><span className="text-muted">Payment Status</span><b style={{ color: 'var(--success)' }}>PAID</b></div>
-              <div className="pay-row"><span className="text-muted">Paid Amount</span><b>{fmtMoney(o.paidAmount || o.grandTotal)}</b></div>
-              <div className="pay-row"><span className="text-muted">Paid On</span><b>{o.paidAt ? fmtDateOnly(o.paidAt) : '-'}</b></div>
-              <div className="pay-row"><span className="text-muted">Order Status</span><b>{(o.status || '').replace(/_/g, ' ')}</b></div>
-            </div>
-            <div className="d-grid gap-2">
-              <Link to={'/order-tracking?id=' + o.id + (o.orderNumber ? '&no=' + encodeURIComponent(o.orderNumber) : '')} className="btn btn-fm">
-                <i className="fa-solid fa-location-dot me-1"></i>Track Order
-              </Link>
-              <Link to={'/invoice?order=' + o.id} className="btn btn-fm-outline"><i className="fa-solid fa-file-invoice me-1"></i>View Bill</Link>
-              <Link to="/orders" className="btn btn-fm-outline"><i className="fa-solid fa-list me-1"></i>My Orders</Link>
-            </div>
-          </div>
-        </div>
-      </section>
-    );
-  }
-
-  const retried = o.paymentStatus === 'FAILED';
 
   return (
-    <section className="section-pad pt-4">
-      <div className="container" style={{ maxWidth: 760 }}>
-        <div className="pay-card">
-          <div className="d-flex align-items-center justify-content-between mb-2">
-            <h5 className="fw-bold mb-0"><i className="fa-solid fa-shield-halved me-1" style={{ color: 'var(--primary)' }}></i>Secure UPI Payment</h5>
-            <span className="pay-demo-badge"><i className="fa-solid fa-flask"></i>DEMO GATEWAY</span>
-          </div>
-          <p className="text-muted small mb-3">FreshMeat Payment &middot; Order {o.orderNumber || ('#' + o.id)}</p>
+    <div className="fm-pay-page">
+      {/* 1. FIXED PAYMENT HEADER */}
+      <header className="fm-checkout-header">
+        <button
+          type="button"
+          className="fm-mheader-btn"
+          onClick={() => navigate(existingOrderId ? '/orders' : '/cart')}
+          aria-label="Back"
+          disabled={busy}
+        >
+          <i className="fa-solid fa-arrow-left"></i>
+        </button>
+        <h1 className="fm-checkout-title">Payment Method</h1>
+      </header>
 
-          {retried ? (
-            <div className="alert alert-danger py-2 small">
-              <i className="fa-solid fa-circle-xmark me-1"></i>Your previous payment attempt failed. You can retry below.
+      <main className="fm-pay-container">
+        {loading ? (
+          <div className="py-5 text-center"><Spinner /></div>
+        ) : error ? (
+          <div className="fm-pay-error-card">
+            <div className="fm-pay-error-icon">
+              <i className="fa-solid fa-triangle-exclamation"></i>
             </div>
-          ) : null}
-
-          <div className="text-center my-4">
-            <div className="pay-amount">{fmtMoney(o.grandTotal)}</div>
-            <div className="text-muted small">Amount payable</div>
+            <h2>Payment Unavailable</h2>
+            <p>{error}</p>
+            <div className="d-flex justify-content-center gap-2 flex-wrap">
+              <button
+                type="button"
+                className="btn btn-fm-outline btn-sm px-3"
+                onClick={() => loadData(true)}
+              >
+                Retry
+              </button>
+              <Link to="/cart" className="btn btn-fm btn-sm px-4">
+                Back to Cart
+              </Link>
+            </div>
           </div>
+        ) : (
+          <>
+            {/* FINAL PAYABLE AMOUNT */}
+            <div className="fm-pay-amount-banner">
+              <span>Payable Amount</span>
+              <strong>{fmtMoney(payableAmount)}</strong>
+            </div>
 
-          <div className="pay-card-info mb-3">
-            <div className="pay-row"><span className="text-muted">UPI / VPA</span><b>freshmeat@upi</b></div>
-            <div className="pay-row"><span className="text-muted">Payment Status</span><b>{(o.paymentStatus || 'PENDING').replace(/_/g, ' ')}</b></div>
-            <div className="pay-row"><span className="text-muted">Order Status</span><b>{(o.status || '').replace(/_/g, ' ')}</b></div>
-            <div className="pay-row"><span className="text-muted">Delivery Slot</span><b>{o.deliverySlot || '-'}</b></div>
+            {!gatewayConfig.onlineEnabled ? (
+              <div className="fm-pay-secure-note mb-3" style={{ justifyContent: 'flex-start' }}>
+                <i className="fa-solid fa-circle-info" style={{ color: '#A3080C' }}></i>
+                <span>
+                  Online payments are currently unavailable. You can place your order using <strong>Cash on Delivery</strong>.
+                </span>
+              </div>
+            ) : null}
+
+            {paymentFailureMsg ? (
+              <div className="fm-pay-alert" role="alert">
+                <i className="fa-solid fa-circle-exclamation"></i>
+                <div>
+                  <strong>Payment Not Completed</strong>
+                  <p className="mb-0">{paymentFailureMsg}</p>
+                </div>
+              </div>
+            ) : null}
+
+            {/* 2. UPI GROUP */}
+            <section className="fm-pay-group">
+              <div className="fm-pay-group-head">
+                <h2>UPI</h2>
+                {gatewayConfig.onlineEnabled ? <span>Instant &amp; Zero Fee</span> : null}
+              </div>
+              <div className="fm-pay-group-card">
+                {UPI_APPS.map(renderOptionRow)}
+              </div>
+            </section>
+
+            {/* CARDS & NET BANKING */}
+            <section className="fm-pay-group">
+              <div className="fm-pay-group-head">
+                <h2>Cards &amp; Net Banking</h2>
+              </div>
+              <div className="fm-pay-group-card">
+                {OTHER_ONLINE_METHODS.map(renderOptionRow)}
+              </div>
+            </section>
+
+            {/* CASH ON DELIVERY */}
+            {!existingOrder ? (
+              <section className="fm-pay-group">
+                <div className="fm-pay-group-head">
+                  <h2>Pay on Delivery</h2>
+                </div>
+                <div className="fm-pay-group-card">
+                  {renderOptionRow({
+                    id: 'CASH_ON_DELIVERY',
+                    label: 'Cash on Delivery',
+                    sub: 'Pay by cash or UPI at your doorstep',
+                    icon: 'fa-solid fa-money-bill-wave'
+                  })}
+                </div>
+              </section>
+            ) : null}
+
+            {/* SECURE PAYMENT INFORMATION */}
+            <div className="fm-pay-secure-note">
+              <i className="fa-solid fa-shield-halved"></i>
+              <span>
+                100% Secure Payments &middot; 256-bit SSL encrypted. We never store your card or UPI PIN details.
+              </span>
+            </div>
+          </>
+        )}
+      </main>
+
+      {/* 3. FIXED BOTTOM PAYMENT BUTTON */}
+      {!loading && !error && !placedOrder ? (
+        <div className="fm-pay-bottom-bar">
+          <div className="fm-pay-bottom-inner">
+            <button
+              type="button"
+              className="fm-pay-submit-btn"
+              onClick={handlePayClick}
+              disabled={busy || !selectedMethod || !supportedSet.has(selectedMethod)}
+            >
+              {busy ? (
+                <>
+                  <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                  Processing...
+                </>
+              ) : isCod ? (
+                'Place Order'
+              ) : (
+                `Pay ${fmtMoney(payableAmount)}`
+              )}
+            </button>
           </div>
-
-          <button className="btn btn-fm w-100 btn-fm-lg mb-2" onClick={() => submitResult(true)} disabled={busy}>
-            {busy ? <><span className="spinner-border spinner-border-sm me-2"></span>Processing Payment...</> : <><i className="fa-solid fa-circle-check me-1"></i>Simulate Successful Payment</>}
-          </button>
-          <button className="btn btn-fm-outline w-100" onClick={() => submitResult(false)} disabled={busy}>
-            <i className="fa-solid fa-circle-xmark me-1"></i>Simulate Failed Payment
-          </button>
-          <p className="text-muted small text-center mt-3 mb-0">
-            <i className="fa-solid fa-flask me-1"></i>Development demo &mdash; no real money is charged. The order is
-            confirmed only <b>after</b> the gateway confirms payment success.
-          </p>
         </div>
-      </div>
-    </section>
+      ) : null}
+
+      {/* 6. ORDER SUCCESS POPUP */}
+      <OrderSuccessModal order={placedOrder} onClose={() => setPlacedOrder(null)} />
+    </div>
   );
 }

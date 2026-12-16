@@ -20,6 +20,8 @@ public interface OrderRepository extends MongoRepository<Order, Long>, OrderRepo
 
     List<Order> findByUserIdOrderByCreatedAtDesc(Long userId);
 
+    java.util.Optional<Order> findByUserIdAndIdempotencyKey(Long userId, String idempotencyKey);
+
     boolean existsByUserId(Long userId);
 
     boolean existsByOrderNumber(String orderNumber);

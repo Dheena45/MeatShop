@@ -1,87 +1,206 @@
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import Stars from './Stars';
-import { apiCall, resolveImage } from '../lib/api';
+import { apiCall } from '../lib/api';
+import { fallbackImageFor, resolveEntityImage } from '../lib/categoryVisuals';
 import { fmtMoney, effectivePrice } from '../lib/format';
 import { showToast } from '../lib/toast';
+import { isWishlisted, toggleWishlistId } from '../lib/wishlist';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 
-/* Product tile, ported from productCardHtml() in app.js. */
 export default function ProductCard({ product, onQuickView }) {
   const navigate = useNavigate();
   const { isLoggedIn } = useAuth();
-  const { addItem } = useCart();
+  const { cart, addItem, updateItem, removeItem } = useCart();
+  const [busy, setBusy] = useState(false);
+  const [wished, setWished] = useState(() => isWishlisted(product.id));
 
   const p = product;
   const eff = effectivePrice(p);
   const disc = Number(p.discountPercent || 0);
   const outOfStock = !p.available || Number(p.stockQuantity) <= 0;
   const lowStock = !outOfStock && Number(p.stockQuantity) <= 8;
-  const img = resolveImage(p.imageUrl);
 
-  let stockHtml;
-  if (outOfStock) stockHtml = <span className="out-stock"><i className="fa-solid fa-circle"></i> Out of Stock</span>;
-  else if (lowStock) stockHtml = <span className="low-stock"><i className="fa-solid fa-circle"></i> Only {p.stockQuantity} {p.unit || 'KG'} left</span>;
-  else stockHtml = <span className="in-stock"><i className="fa-solid fa-circle"></i> In Stock</span>;
+  const categoryFallback = fallbackImageFor(p.categoryName, p.name);
+  const img = resolveEntityImage(p.imageUrl, p.categoryName, p.name);
 
-  async function quickAdd(e) {
+  const cartItems = (cart && cart.items) || [];
+  const matchingItems = cartItems.filter(item => Number(item.productId) === Number(p.id));
+  const primaryCartItem = matchingItems.length > 0 ? matchingItems[0] : null;
+  const totalInCartQty = matchingItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+
+  const weightLabel = `${p.minOrderQty || 1} ${(p.unit || 'KG').toUpperCase()}`;
+  const hasFreshFlag = typeof p.freshToday === 'boolean';
+  const ratingVal = Number(p.avgRating);
+  const showRating = Number.isFinite(ratingVal) && ratingVal > 0;
+
+  function onToggleWishlist(e) {
     e.preventDefault();
     e.stopPropagation();
+    const added = toggleWishlistId(p.id);
+    setWished(added);
+    showToast(added ? 'Saved to wishlist' : 'Removed from wishlist', 'info');
+  }
+
+  async function handleAdd(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (busy || outOfStock) return;
     if (!isLoggedIn) {
-      navigate('/login?redirect=' + encodeURIComponent('/shop'));
+      navigate('/auth?redirect=' + encodeURIComponent('/shop'));
       return;
     }
+    setBusy(true);
     let cuttingOption;
     try {
       const detail = await apiCall('/api/products/' + p.id);
-      const options = detail.data.cuttingOptions || [];
+      const options = (detail.data && detail.data.cuttingOptions) || [];
       cuttingOption = options.length > 0 ? options[0] : undefined;
-    } catch (err) { /* ignore */ }
+    } catch { /* ignore */ }
 
     try {
-      await addItem(p.id, 1, cuttingOption);
-      showToast('Added to cart!');
+      await addItem(p.id, Number(p.minOrderQty || 1), cuttingOption);
+      showToast('Added to cart');
     } catch (err) {
       showToast((err && err.message) || 'Could not add to cart', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleStep(e, delta) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (busy || !primaryCartItem) return;
+    setBusy(true);
+    try {
+      const nextQty = Number(primaryCartItem.quantity || 0) + delta;
+      if (nextQty <= 0) {
+        await removeItem(primaryCartItem.id);
+      } else {
+        await updateItem(primaryCartItem.id, nextQty);
+      }
+    } catch (err) {
+      showToast((err && err.message) || 'Could not update quantity', 'error');
+    } finally {
+      setBusy(false);
     }
   }
 
   return (
-    <div className="col-6 col-md-4 col-lg-3">
-      <div className="card card-fm product-card">
-        <div className="product-img">
-          <img src={img} alt={p.name} loading="lazy" />
-          <div className="product-badges">
-            {disc > 0 ? <span className="badge-fm gold">{Math.round(disc)}% OFF</span> : null}
-            {p.freshToday ? <span className="badge-fm green"><i className="fa-solid fa-leaf"></i> Fresh Today</span> : null}
-            {outOfStock ? <span className="badge-fm dark">Out of Stock</span> : null}
-          </div>
-          <button className="quick-view-btn" onClick={() => onQuickView && onQuickView(p.id)} title="Quick View">
-            <i className="fa-solid fa-eye"></i>
+    <article
+      className={'fm-pcard' + (outOfStock ? ' is-oos' : '')}
+      onClick={() => navigate('/product-details?id=' + p.id)}
+    >
+      <div className="fm-pcard-img-wrap">
+        <img
+          src={img}
+          alt={p.name}
+          loading="lazy"
+          onError={e => {
+            if (e.currentTarget.src !== categoryFallback) {
+              e.currentTarget.src = categoryFallback;
+            }
+          }}
+        />
+        {disc > 0 ? (
+          <span className="fm-pcard-disc">{Math.round(disc)}% OFF</span>
+        ) : null}
+        {hasFreshFlag ? (
+          <span className={'fm-pcard-type ' + (p.freshToday ? 'fresh' : 'frozen')}>
+            {p.freshToday ? 'Fresh' : 'Frozen'}
+          </span>
+        ) : null}
+        <button
+          type="button"
+          className={'fm-pcard-wish' + (wished ? ' active' : '')}
+          onClick={onToggleWishlist}
+          title={wished ? 'Remove from wishlist' : 'Add to wishlist'}
+          aria-label={wished ? 'Remove from wishlist' : 'Add to wishlist'}
+        >
+          <i className={(wished ? 'fa-solid' : 'fa-regular') + ' fa-heart'}></i>
+        </button>
+        {onQuickView ? (
+          <button
+            type="button"
+            className="fm-pcard-qv"
+            onClick={e => { e.stopPropagation(); onQuickView(p.id); }}
+            title="Quick View"
+            aria-label={`Quick view ${p.name}`}
+          >
+            <i className="fa-regular fa-eye"></i>
           </button>
+        ) : null}
+      </div>
+
+      <div className="fm-pcard-body">
+        <div className="fm-pcard-meta-row">
+          <span className="fm-pcard-weight">{weightLabel}</span>
+          {showRating ? (
+            <span className="fm-pcard-rating" title={`${ratingVal.toFixed(1)} rating`}>
+              <i className="fa-solid fa-star"></i> {ratingVal.toFixed(1)}
+            </span>
+          ) : null}
         </div>
-        <div className="product-body">
-          <span className="cat-tag">{p.categoryName || 'Premium'}</span>
-          <h6 title={p.name}>{p.name}</h6>
-          <div><Stars rating={p.avgRating} /><span className="rating-val">{(Number(p.avgRating) || 0).toFixed(1)} ({p.reviewCount || 0})</span></div>
-          <div className="price-row">
-            <span className="price-now">{fmtMoney(eff)}</span>
-            {disc > 0 ? <span className="price-was">{fmtMoney(p.pricePerKg)}</span> : null}
-            <span className="price-off">/{(p.unit || 'KG').toUpperCase()}</span>
+
+        <h3 className="fm-pcard-title" title={p.name}>{p.name}</h3>
+
+        <div className="fm-pcard-stock">
+          {outOfStock ? (
+            <span className="out">Out of stock</span>
+          ) : lowStock ? (
+            <span className="low">Only {p.stockQuantity} left</span>
+          ) : (
+            <span className="in">In stock</span>
+          )}
+        </div>
+
+        <div className="fm-pcard-footer">
+          <div className="fm-pcard-prices">
+            <span className="fm-pcard-price">{fmtMoney(eff)}</span>
+            {disc > 0 ? (
+              <span className="fm-pcard-mrp">{fmtMoney(p.pricePerKg)}</span>
+            ) : null}
           </div>
-          <div className="stock-inline">{stockHtml}</div>
-          <div className="product-actions">
-            <button className="btn btn-fm-outline" onClick={() => navigate('/product-details?id=' + p.id)}>
-              <i className="fa-regular fa-eye me-1"></i>Details
+
+          {outOfStock ? (
+            <button type="button" className="fm-add-btn disabled" disabled>
+              ADD
             </button>
-            {outOfStock ? (
-              <button className="btn btn-fm" disabled><i className="fa-solid fa-cart-plus me-1"></i>Sold Out</button>
-            ) : (
-              <button className="btn btn-fm" onClick={quickAdd}><i className="fa-solid fa-cart-plus me-1"></i>Add</button>
-            )}
-          </div>
+          ) : totalInCartQty > 0 ? (
+            <div className="fm-qty-stepper" onClick={e => e.stopPropagation()}>
+              <button
+                type="button"
+                className="fm-qty-btn"
+                onClick={e => handleStep(e, -1)}
+                disabled={busy}
+                aria-label="Decrease quantity"
+              >
+                &minus;
+              </button>
+              <span className="fm-qty-val">{totalInCartQty}</span>
+              <button
+                type="button"
+                className="fm-qty-btn"
+                onClick={e => handleStep(e, 1)}
+                disabled={busy || totalInCartQty >= Number(p.stockQuantity || 999)}
+                aria-label="Increase quantity"
+              >
+                +
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="fm-add-btn"
+              onClick={handleAdd}
+              disabled={busy}
+            >
+              {busy ? '...' : 'ADD'}
+            </button>
+          )}
         </div>
       </div>
-    </div>
+    </article>
   );
 }

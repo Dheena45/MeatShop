@@ -25,7 +25,7 @@ export default function ProtectedRoute({ role = 'customer', children }) {
   }
 
   if (!isLoggedIn) {
-    return <Navigate replace to={'/login?redirect=' + encodeURIComponent(redirect)} />;
+    return <Navigate replace to={'/auth?redirect=' + encodeURIComponent(redirect)} />;
   }
   return children;
 }

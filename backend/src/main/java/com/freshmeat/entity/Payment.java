@@ -38,6 +38,8 @@ public class Payment {
 
     private PaymentMethod paymentMethod;
 
+    private String paymentChannel;
+
     private PaymentStatus paymentStatus = PaymentStatus.PENDING;
 
     private String transactionRef;

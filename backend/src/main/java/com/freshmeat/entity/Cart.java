@@ -35,6 +35,8 @@ public class Cart {
     @DBRef(lazy = true)
     private User user;
 
+    private String appliedCouponCode;
+
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;

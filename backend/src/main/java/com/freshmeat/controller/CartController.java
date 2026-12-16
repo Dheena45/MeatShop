@@ -10,6 +10,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Map;
+
 @RestController
 @RequestMapping("/api/cart")
 public class CartController {
@@ -43,5 +45,16 @@ public class CartController {
     public ResponseEntity<ApiResponse<Void>> clearCart() {
         cartService.clearCart();
         return ResponseEntity.ok(ApiResponse.ok("Cart cleared", null));
+    }
+
+    @PostMapping("/coupon")
+    public ResponseEntity<ApiResponse<CartDTO>> applyCoupon(@RequestBody Map<String, String> body) {
+        String code = body != null ? body.get("code") : null;
+        return ResponseEntity.ok(ApiResponse.ok("Coupon applied", cartService.applyCoupon(code)));
+    }
+
+    @DeleteMapping("/coupon")
+    public ResponseEntity<ApiResponse<CartDTO>> removeCoupon() {
+        return ResponseEntity.ok(ApiResponse.ok("Coupon removed", cartService.removeCoupon()));
     }
 }

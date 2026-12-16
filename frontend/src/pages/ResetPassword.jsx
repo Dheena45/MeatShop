@@ -21,7 +21,7 @@ export default function ResetPassword() {
     try {
       await apiCall('/api/auth/reset-password', { method: 'POST', body: { token, newPassword: password } });
       showToast('Password reset successfully. Please login with your new password.');
-      setTimeout(() => navigate('/login'), 1200);
+      setTimeout(() => navigate('/auth'), 1200);
     } catch (err) {
       showToast(err.message || 'Unable to reset your password. Please try again.', 'error');
       setBusy(false);
@@ -53,7 +53,7 @@ export default function ResetPassword() {
           </form>
 
           <div className="auth-divider"><span>Remembered it?</span></div>
-          <Link to="/login" className="btn btn-fm-outline w-100">Back to Login</Link>
+          <Link to="/auth" className="btn btn-fm-outline w-100">Back to Sign In</Link>
         </div>
       </div>
     </div>

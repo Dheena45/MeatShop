@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { apiCall, resolveImage } from '../lib/api';
 import { fmtMoney, fmtDate, fmtDateOnly } from '../lib/format';
 import { showToast } from '../lib/toast';
 import { customerOrderStatusClass, customerOrderStatusLabel } from '../lib/orderStatus';
 import { showModal, hideModal } from '../lib/modal';
+import { useCart } from '../context/CartContext';
 import EmptyState from './EmptyState';
 import Spinner from './Spinner';
 
 /* Order history list + detail/cancel/review modals, shared by the standalone
-   /orders page and the Profile page's "My Orders" tab (ported from orders.js). */
-export default function OrdersList() {
+   /orders page and the Account page's Order History section. */
+export default function OrdersList({ showFilters = true }) {
+  const navigate = useNavigate();
+  const { addItem } = useCart();
   const [orders, setOrders] = useState(null);
   const [error, setError] = useState('');
+  const [filter, setFilter] = useState('ALL');
+  const [reorderingId, setReorderingId] = useState(null);
   const [reviewedOrderIds, setReviewedOrderIds] = useState(() => new Set());
 
   // detail modal
@@ -52,7 +57,30 @@ export default function OrdersList() {
     status === 'PLACED' || status === 'CONFIRMED' || status === 'PREPARING' || status === 'READY_FOR_PICKUP';
 
   function viewBill(orderId) {
-    window.open('/invoice?order=' + orderId, '_blank');
+    navigate('/invoice?order=' + orderId);
+  }
+
+  async function handleReorder(order) {
+    if (!order || !order.items || !order.items.length || reorderingId) return;
+    setReorderingId(order.id);
+    let added = 0;
+    try {
+      for (const item of order.items) {
+        if (!item.productId) continue;
+        try {
+          await addItem(item.productId, Number(item.quantity || 1), item.cuttingOption || undefined);
+          added++;
+        } catch { /* skip unavailable item */ }
+      }
+      if (added > 0) {
+        showToast(`Added ${added} item${added > 1 ? 's' : ''} to your cart`);
+        navigate('/cart');
+      } else {
+        showToast('Items from this order are currently unavailable', 'warning');
+      }
+    } finally {
+      setReorderingId(null);
+    }
   }
 
   async function viewDetail(id) {
@@ -129,9 +157,41 @@ export default function OrdersList() {
     );
   }
 
+  const filteredOrders = orders.filter(o => {
+    const st = String(o.status || '').toUpperCase();
+    if (filter === 'DELIVERED') return st === 'DELIVERED';
+    if (filter === 'CANCELLED') return st === 'CANCELLED';
+    if (filter === 'ACTIVE') return st !== 'DELIVERED' && st !== 'CANCELLED';
+    return true;
+  });
+
   return (
     <>
-      {orders.map(o => (
+      {showFilters ? (
+        <div className="fm-order-filter-pills mb-3">
+          {[
+            { key: 'ALL', label: `All (${orders.length})` },
+            { key: 'ACTIVE', label: 'Active' },
+            { key: 'DELIVERED', label: 'Delivered' },
+            { key: 'CANCELLED', label: 'Cancelled' }
+          ].map(tab => (
+            <button
+              key={tab.key}
+              type="button"
+              className={'fm-filter-pill' + (filter === tab.key ? ' active' : '')}
+              onClick={() => setFilter(tab.key)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {!filteredOrders.length ? (
+        <EmptyState icon="fa-box-open" title="No orders in this category" text="Try switching the filter above." />
+      ) : null}
+
+      {filteredOrders.map(o => (
         <div className="order-card" key={o.id}>
           <div className="oc-head">
             <div className="d-flex align-items-center gap-3 flex-wrap">
@@ -176,12 +236,21 @@ export default function OrdersList() {
                   <Link className="btn btn-fm-outline btn-sm" to={'/order-tracking?id=' + o.id}>
                     <i className="fa-solid fa-location-arrow me-1"></i>Track Order
                   </Link>
+                  <button
+                    type="button"
+                    className="btn btn-fm btn-sm"
+                    onClick={() => handleReorder(o)}
+                    disabled={reorderingId === o.id}
+                  >
+                    <i className="fa-solid fa-rotate-right me-1"></i>
+                    {reorderingId === o.id ? 'Adding...' : 'Reorder'}
+                  </button>
                   <button className="btn btn-fm-outline btn-sm" onClick={() => viewDetail(o.id)}>
                     <i className="fa-regular fa-eye me-1"></i>Details
                   </button>
                   {o.status && o.status !== 'CANCELLED' ? (
                     <button className="btn btn-fm-outline btn-sm" onClick={() => viewBill(o.id)}>
-                      <i className="fa-solid fa-file-invoice me-1"></i>Bill
+                      <i className="fa-solid fa-file-invoice me-1"></i>Invoice
                     </button>
                   ) : null}
                   {canCancel(o.status) ? (

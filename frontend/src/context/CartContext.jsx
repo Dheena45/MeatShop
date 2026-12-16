@@ -41,12 +41,32 @@ export function CartProvider({ children }) {
     return res;
   }, [cart, refresh]);
 
+  const updateItem = useCallback(async (cartItemId, quantity) => {
+    const res = await apiCall('/api/cart/items/' + cartItemId, {
+      method: 'PUT',
+      body: { quantity }
+    });
+    if (res && res.data) {
+      setCart(res.data);
+    } else {
+      await refresh();
+    }
+    return res;
+  }, [refresh]);
+
+  const removeItem = useCallback(async (cartItemId) => {
+    await apiCall('/api/cart/items/' + cartItemId, { method: 'DELETE' });
+    await refresh();
+  }, [refresh]);
+
   const value = {
     cart,
     count: cart ? Number(cart.totalItems || 0) : 0,
     loading,
     refresh,
     addItem,
+    updateItem,
+    removeItem,
     setCart,
     /* Re-read the session (used by pages that just changed profile data). */
     refreshAuth

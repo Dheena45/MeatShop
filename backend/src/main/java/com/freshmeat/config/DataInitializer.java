@@ -9,6 +9,7 @@ import com.freshmeat.service.SiteSettingsService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.context.annotation.Profile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
@@ -18,6 +19,7 @@ import java.util.List;
 
 @Slf4j
 @Component
+@Profile("!admin-cli")
 public class DataInitializer implements CommandLineRunner {
 
     @Autowired
@@ -52,9 +54,16 @@ public class DataInitializer implements CommandLineRunner {
     }
 
     private void initAdmin() {
-        if (!userRepository.existsByEmail("admin@freshmeat.com")) {
-            // Default admin creation removed - use secure setup mechanism instead
-            // Admin will be created via /api/auth/admin/setup with secret from env var
+        List<User> admins = userRepository.findByRole(Role.ADMIN);
+        if (admins.isEmpty()) {
+            log.info("No ADMIN account found in 'users'. Run the AdminBootstrapCli utility (spring.profiles.active=admin-cli) to initialize the single admin account.");
+        } else if (admins.size() == 1) {
+            User existing = admins.get(0);
+            log.info("Verified single ADMIN account in 'users' (id={}, email={}). Reusing existing account.",
+                    existing.getId(), existing.getEmail());
+        } else {
+            log.error("CONFLICT: Multiple ADMIN accounts ({}) detected in 'users' collection. " +
+                    "Existing records are preserved untouched; resolve duplicates manually.", admins.size());
         }
     }
 

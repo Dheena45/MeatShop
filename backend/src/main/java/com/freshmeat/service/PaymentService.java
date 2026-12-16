@@ -32,12 +32,19 @@ public class PaymentService {
     private SequenceGenerator sequenceGenerator;
 
     public Payment createPayment(Order order, PaymentMethod method, BigDecimal amount) {
+        return createPayment(order, method, null, amount);
+    }
+
+    public Payment createPayment(Order order, PaymentMethod method, String paymentChannel, BigDecimal amount) {
         Payment payment = new Payment();
         // Embedded objects never pass through the root-document lifecycle
         // callback, so the numeric id is handed out here.
         payment.setId(sequenceGenerator.nextId(Payment.class.getName()));
         payment.setAmount(amount);
         payment.setPaymentMethod(method);
+        payment.setPaymentChannel(paymentChannel != null && !paymentChannel.isBlank()
+                ? paymentChannel.trim().toUpperCase()
+                : method.name());
         payment.setPaymentStatus(PaymentStatus.PENDING);
         payment.setCreatedAt(LocalDateTime.now());
         payment.setUpdatedAt(LocalDateTime.now());

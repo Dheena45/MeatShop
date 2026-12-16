@@ -13,12 +13,24 @@ export default function CustomerLayout() {
     window.scrollTo({ top: 0 });
   }, [location.pathname]);
 
+  const isShop = location.pathname.startsWith('/shop');
+  const isHome = location.pathname === '/';
+  const isAccount = location.pathname.startsWith('/account');
+  const isOrderFlow = location.pathname.startsWith('/orders')
+    || location.pathname.startsWith('/order-details')
+    || location.pathname.startsWith('/order-tracking');
+  const isCart = location.pathname.startsWith('/cart')
+    || location.pathname.startsWith('/add-address')
+    || location.pathname.startsWith('/payment');
+
+  const routeClass = isShop ? 'fm-route-shop' : isHome ? 'fm-route-home' : isCart ? 'fm-route-cart' : '';
+
   return (
-    <>
-      <div id="shared-header"><Header /></div>
+    <div className={routeClass}>
+      {(!isAccount && !isOrderFlow) ? <div id="shared-header"><Header /></div> : null}
       <Outlet />
-      <div id="shared-footer"><Footer /></div>
+      {!isOrderFlow ? <div id="shared-footer"><Footer /></div> : null}
       <QuickViewModal />
-    </>
+    </div>
   );
 }

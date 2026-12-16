@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { apiCall, resolveImage } from '../lib/api';
 import { fmtMoney, effectivePrice } from '../lib/format';
+import { recordRecentlyViewed } from '../lib/recentlyViewed';
 import { showToast } from '../lib/toast';
 import Spinner from '../components/Spinner';
 import EmptyState from '../components/EmptyState';
@@ -26,6 +27,7 @@ export default function ProductDetails() {
       .then(res => {
         const p = res.data;
         setProduct(p);
+        recordRecentlyViewed(p.id);
         setSelectedCutting((p.cuttingOptions || [])[0] || null);
         setQty(p.minOrderQty || 1);
       })

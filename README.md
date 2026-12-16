@@ -1,48 +1,31 @@
 # FreshMeat
 
-A meat-delivery store split into two independently runnable projects:
+Online meat ordering and delivery management system with React 18 / Vite 5, Java 25 / Spring Boot 3.5.16, Spring Security, JWT and MongoDB.
 
-| Folder      | Stack                                   | Port | Run                          |
-|-------------|-----------------------------------------|------|------------------------------|
-| `backend/`  | Spring Boot 3 (Java, Maven, MySQL, JWT) | 8082 | `mvn spring-boot:run`        |
-| `frontend/` | React 18 + Vite 5 (`react-router-dom`)  | 5173 | `npm install && npm run dev` |
+## Backend (PowerShell)
+Install JDK 25 and Maven, and obtain a MongoDB connection URI.
 
-The frontend is a single-page app that talks to the backend **only** through
-`VITE_API_BASE_URL` (see `frontend/.env`); no backend URL is hardcoded in any
-component. The backend allows browser requests from the Vite dev origin via
-`app.cors.allowed-origins`.
-
-## Backend
-
-```bash
+```powershell
 cd backend
-mvn spring-boot:run            # http://localhost:8082
-# or build a jar:
-mvn clean package              # target/freshmeat-1.0.0.jar
-java -jar target/freshmeat-1.0.0.jar
+$env:MONGODB_URI = 'YOUR_MONGODB_CONNECTION_URI'
+$env:APP_JWT_SECRET = 'YOUR_LONG_RANDOM_SECRET_AT_LEAST_32_BYTES'
+$env:APP_ADMIN_SETUP_SECRET = 'YOUR_PRIVATE_ADMIN_SETUP_SECRET'
+mvn spring-boot:run
 ```
 
-Configuration lives in `backend/src/main/resources/application.properties`
-(DB, JWT secret, upload path, CORS origins). Overridable via environment
-variables: `PORT`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USERNAME`, `DB_PASSWORD`.
+Backend: http://localhost:8082. Run from the backend folder so existing uploaded images resolve correctly. Do not commit secrets.
 
-Seeded accounts: delivery `ravi@freshmeat.com` / `delivery123`.
-Admin account must be created securely via one-time setup.
+## Frontend (separate PowerShell terminal)
+Install Node.js and npm.
 
-## Frontend
-
-```bash
+```powershell
 cd frontend
-npm install
-npm run dev                    # http://localhost:5173
-npm run build                  # production build into dist/
+Copy-Item .env.example .env
+npm ci
+npm run dev
 ```
 
-Copy `frontend/.env.example` to `frontend/.env` and set `VITE_API_BASE_URL`
-to the backend (defaults to `http://localhost:8082`). Secrets stay in the
-backend only.
+Frontend: http://localhost:5173. Set VITE_API_BASE_URL in .env if needed.
 
-## Notes
-
-- The pre-split project is preserved in `_backup_original/` (and the
-  `original-project-v1` git tag) and is intentionally git-ignored.
+## Cleanup
+Removed legacy project backup, Git history, IDE/migration metadata, generated Maven targets, node_modules, dist, logs and local .env. Preserved source, lockfile, configuration templates, tests and uploaded/static images. Database records are not included. Existing React implementation and backend business logic were retained. Build and runtime integration have not been verified.
